@@ -161,6 +161,9 @@ textarea { width: 100%; min-height: 70px; resize: vertical; }
 #imgView { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 #imgView.grabbing { cursor: grabbing; }
 .stage .empty-msg { color: var(--muted); font-size: 14px; padding: 24px; text-align: center; margin: 0; max-width: 46ch; }
+.site-foot { color: var(--muted); font-size: 12px; line-height: 1.4; text-align: center; }
+.site-foot a { color: inherit; text-underline-offset: 2px; }
+.site-foot a:hover { color: var(--ink); }
 .empty-msg .privacy { display: block; margin-top: 12px; font-size: 12px; opacity: .85; }
 .zoom-bar { position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
 .zoom-bar button { padding: 6px 10px; border: none; }
@@ -271,6 +274,10 @@ body.pv-tritan .previewable { filter: url(#cb-tritan); }
   body { padding-block: 16px 16px; }
   .panel.lab-panel { gap: 10px; }        /* room for the name row and the pins */
   .wrap { max-width: 1640px; gap: 14px; }
+  /* footer shares the header's cell: it sits at the right end of the toolbar row, so it costs no height */
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .wrap > header, .site-foot { grid-area: 1 / 1; }
+  .site-foot { align-self: end; justify-self: end; text-align: right; margin-bottom: 5px; }
   header { align-items: center; }
   h1 { font-size: 32px; }
   .sub { margin-top: 4px; }
@@ -346,11 +353,6 @@ body.pv-tritan .previewable { filter: url(#cb-tritan); }
   textarea { min-height: 40px; }
 }
 </style>
-<style>
-.cc-foot{max-width:1180px;margin:24px auto 0;color:var(--muted);font-size:13px;line-height:1.6;text-align:center}
-.cc-foot a{color:inherit;text-decoration:underline;text-underline-offset:2px}.cc-foot a:hover{color:var(--ink)}
-@media print{.cc-foot{display:none}}
-</style>
 <style>.cc-back{display:inline-block;margin:0 0 10px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;font-size:12px;line-height:1.4;color:var(--muted);text-decoration:none}.cc-back:hover{color:var(--ink,inherit);border-color:currentColor}@media print{.cc-back{display:none}}</style>
 </head>
 <body>
@@ -359,7 +361,7 @@ body.pv-tritan .previewable { filter: url(#cb-tritan); }
   <header>
     <div>
       <a class="cc-back" href="/">Go back to camchromatic.com</a>
-<h1>Palette Lab</h1>
+      <h1>Palette Lab</h1>
       <p class="sub">Make and edit your own Procreate <code>.swatches</code> files on your Desktop.</p>
     </div>
     <div class="actions theme-group">
@@ -568,8 +570,12 @@ body.pv-tritan .previewable { filter: url(#cb-tritan); }
     </div>
   </div>
 
+  <footer class="site-foot">
+    A free tool by <a href="https://camchromatic.com">Cam Garcia</a>. Your files stay on your computer.
+    Like what I do? <a href="https://ko-fi.com/camchromatic" target="_blank" rel="noopener">Support me on Ko-Fi</a>.
+    <a href="https://github.com/camchromatic/palette-lab" target="_blank" rel="noopener">View the code</a>.
+  </footer>
 </div>
-<footer class="cc-foot">A free tool by <a href="https://camchromatic.com">Cam Garcia</a>. Your files stay on your computer. Like what I do? <a href="https://ko-fi.com/camchromatic" target="_blank" rel="noopener">Support me on Ko-Fi</a>. <a href="https://github.com/camchromatic/palette-lab" target="_blank" rel="noopener">View the code</a>.</footer>
 <div id="toast" class="toast" hidden></div>
 <dialog id="helpDlg" aria-labelledby="helpTitle">
   <div class="help-head">
@@ -1587,11 +1593,15 @@ function endPointer(e) {
 view.addEventListener('pointerup', endPointer);
 view.addEventListener('pointercancel', endPointer);
 view.addEventListener('pointerleave', () => { if (!pointers.size) loupe.hidden = true; });
-// Fill from image: sample pixels, keep the ones that suit the mood, split them into ~3×
-// `count` color clusters (k-means in OKLab), then choose `count` of them, each time taking
-// the cluster that is both common and most unlike the ones already chosen, so small accents
-// get a slot and near-duplicates don't. Each uses the real pixel nearest its cluster's centre
-// so no invented colors appear. Most common colors come first.
+// Fill from image: sample pixels, drop the ones that clearly don't suit the mood, split the rest
+// into ~3× `count` color clusters (k-means in OKLab), then choose up to `count` of them, each time
+// taking the cluster that is common, suits the mood and is most unlike the ones already chosen, so
+// small accents get a slot. Near-duplicates are never added, so a simple image can give fewer
+// colors than asked. Each uses the real pixel nearest its cluster's centre so no invented colors
+// appear. Most common colors come first.
+const MIN_GAP = 0.035;      // OKLab distance below which two colors look like the same one
+const HUE_GAP = 0.07;       // shades of one hue must be further apart, or a blue sky fills the palette
+const WHITE_SHARE = 0.05;   // white covering at least this much of the image always gets a slot
 const MOODS = {
   colorful: h => h.saturation * (h.brightness > 0.3 ? 1 : 0.2),
   bright:   h => h.brightness * 0.6 + h.saturation * 0.4,
@@ -1599,6 +1609,13 @@ const MOODS = {
   deep:     h => h.saturation - Math.abs(h.brightness - 0.4),
   dark:     h => 1 - h.brightness
 };
+const chroma = lab => Math.hypot(lab[1], lab[2]);
+// same hue: both clearly colored and within about 23° of each other
+function sameHue(a, b) {
+  if (chroma(a) < 0.03 || chroma(b) < 0.03) return false;
+  const d = Math.atan2(a[2], a[1]) - Math.atan2(b[2], b[1]);
+  return Math.cos(d) > 0.92;
+}
 function extractColors(count, mood) {
   const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
   const px = canvas.width * canvas.height;
@@ -1608,15 +1625,23 @@ function extractColors(count, mood) {
     if (d[i + 3] > 200) pool.push([d[i], d[i + 1], d[i + 2]]);
   }
   if (!pool.length) return [];
+  // white has no hue, so most moods would score it out: set it aside first (not for the dark moods)
+  const whites = mood === 'deep' || mood === 'dark' || count < 3 ? [] : pool
+    .map(rgb => ({ rgb, lab: rgbToOklab(rgb) }))
+    .filter(p => p.lab[0] > 0.94 && chroma(p.lab) < 0.025)
+    .sort((a, b) => a.lab[0] - b.lab[0]);
+  const white = whites.length >= pool.length * WHITE_SHARE
+    ? { ...whites[Math.floor(whites.length * 0.7)], size: whites.length } : null;   // a light one, not the very brightest pixel
+  let fit = () => 1;   // how well a color suits the mood, 0 to 1 within this image
   if (MOODS[mood]) {
-    const score = MOODS[mood];
-    pool = pool.map(rgb => ({ rgb, s: score(rgbToHsb(...rgb)) }))
-      .sort((a, b) => b.s - a.s)
-      .slice(0, Math.max(count * 20, Math.round(pool.length * 0.3)))
-      .map(p => p.rgb);
+    const score = rgb => MOODS[mood](rgbToHsb(...rgb));
+    const all = pool.map(score).sort((a, b) => a - b);
+    const lo = all[Math.floor(all.length * 0.02)], hi = all[Math.floor(all.length * 0.98)];
+    if (hi > lo) fit = rgb => Math.min(1, (score(rgb) - lo) / (hi - lo));
+    pool = pool.filter(rgb => fit(rgb) >= 0.35);
   }
   const pts = pool.map(rgbToOklab);
-  const k = Math.min(pts.length, count * 3);
+  const k = Math.min(pts.length, Math.max(30, count * 3));
   // k-means++ start: spread the first centres out, with some randomness for a fresh mix each time
   const centres = [pts[Math.floor(Math.random() * pts.length)]];
   const near = pts.map(p => labDist2(p, centres[0]));
@@ -1640,18 +1665,23 @@ function extractColors(count, mood) {
     let best = -1, bd = Infinity;
     pts.forEach((p, j) => { if (owner[j] === k) { const dd = labDist2(p, c); if (dd < bd) { bd = dd; best = j; } } });
     return { rgb: best >= 0 ? pool[best] : oklabToRgb(c), lab: best >= 0 ? pts[best] : c, size: owner.filter(o => o === k).length };
-  }).filter(c => c.size).sort((a, b) => b.size - a.size);
+  }).filter(c => c.size).map(c => ({ ...c, fit: fit(c.rgb) })).sort((a, b) => b.size * b.fit - a.size * a.fit);
   if (clusters.filter(c => c.size >= 3).length >= count) clusters.splice(0, clusters.length, ...clusters.filter(c => c.size >= 3));   // under 3 pixels is noise, not an accent
-  // Choose: start with the most common, then repeatedly add the cluster with the best
-  // distance-to-chosen × size^0.3 (size counts, but much less than being different)
-  const chosen = clusters.splice(0, 1);
-  const gap = clusters.map(c => labDist2(c.lab, chosen[0].lab));
-  while (chosen.length < count && clusters.length) {
-    let bi = 0, bs = -1;
-    clusters.forEach((c, i) => { const s = Math.sqrt(gap[i]) * Math.pow(c.size, 0.3); if (s > bs) { bs = s; bi = i; } });
-    const [pick] = clusters.splice(bi, 1); gap.splice(bi, 1);
-    chosen.push(pick);
-    clusters.forEach((c, i) => { gap[i] = Math.min(gap[i], labDist2(c.lab, pick.lab)); });
+  // Choose: start with white or the most common, then repeatedly add the cluster with the best
+  // distance-to-chosen × size^0.3 × mood fit (size counts, but much less than being different).
+  // Each chosen color of the same hue lowers the score, so ten blues don't crowd out the rest.
+  const chosen = white ? [white] : clusters.splice(0, 1);
+  while (chosen.length < count) {
+    let bi = -1, bs = 0;
+    clusters.forEach((c, i) => {
+      const gap = Math.sqrt(Math.min(...chosen.map(o => labDist2(o.lab, c.lab))));
+      if (gap < MIN_GAP || chosen.some(o => sameHue(o.lab, c.lab) && labDist2(o.lab, c.lab) < HUE_GAP ** 2)) return;
+      const kin = chosen.filter(o => sameHue(o.lab, c.lab)).length;
+      const s = gap * Math.pow(c.size, 0.3) * c.fit / Math.sqrt(1 + kin);
+      if (s > bs) { bs = s; bi = i; }
+    });
+    if (bi < 0) break;   // nothing clearly different is left
+    chosen.push(clusters.splice(bi, 1)[0]);
   }
   return chosen.sort((a, b) => b.size - a.size).map(c => c.rgb);
 }
@@ -1678,7 +1708,10 @@ $('fillImgBtn').addEventListener('click', () => {
   fillUnlocked(cols.map(fromRgb));
   isExample = false; render(); commitNow();
   const made = swatches.slice(0, n).filter(Boolean).length;
-  toast(`Made a palette of ${made} color${made === 1 ? '' : 's'} (${$('mood').selectedOptions[0].text.toLowerCase()}). Press again for a new mix, or Undo.`);
+  const label = $('mood').selectedOptions[0].text.toLowerCase();
+  toast(cols.length < open
+    ? `Found ${cols.length} clearly different color${cols.length === 1 ? '' : 's'} (${label}), so the other slots stay empty. Undo brings yours back.`
+    : `Made a palette of ${made} color${made === 1 ? '' : 's'} (${label}). Press again for a new mix, or Undo.`);
 });
 $('clearImgBtn').addEventListener('click', () => {
   hasImage = false;
